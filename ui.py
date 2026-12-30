@@ -1,6 +1,6 @@
-
+import queue
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import messagebox, ttk
 
 from main import BossTracker
 
@@ -10,10 +10,9 @@ class BossTrackerApp:
         self.root = root
         self.root.title("Boss Skull Tracker")
         self.root.resizable(False, False)
-
         self.tracker = None
+        self.status_queue = queue.Queue()
         self._build_gui()
-
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.after(100, self.check_worker)
 
@@ -39,23 +38,23 @@ class BossTrackerApp:
         ttk.Label(outer, text="X offset").grid(
             row=2, column=0, sticky="w", pady=4
         )
-        ttk.Entry(
-            outer, textvariable=self.x_var, width=9
-        ).grid(row=2, column=1, sticky="w")
+        ttk.Entry(outer, textvariable=self.x_var, width=9).grid(
+            row=2, column=1, sticky="w"
+        )
 
         ttk.Label(outer, text="Y offset").grid(
             row=2, column=2, sticky="w", padx=(12, 0)
         )
-        ttk.Entry(
-            outer, textvariable=self.y_var, width=9
-        ).grid(row=2, column=3, sticky="w")
+        ttk.Entry(outer, textvariable=self.y_var, width=9).grid(
+            row=2, column=3, sticky="w"
+        )
 
         ttk.Label(outer, text="Deadzone").grid(
             row=3, column=0, sticky="w", pady=4
         )
-        ttk.Entry(
-            outer, textvariable=self.deadzone_var, width=9
-        ).grid(row=3, column=1, sticky="w")
+        ttk.Entry(outer, textvariable=self.deadzone_var, width=9).grid(
+            row=3, column=1, sticky="w"
+        )
 
         ttk.Button(
             outer,
@@ -69,16 +68,11 @@ class BossTrackerApp:
         self.status_var = tk.StringVar(value="Stopped")
         self.detail_var = tk.StringVar(value="No target detected")
 
-        ttk.Label(
-            outer, textvariable=self.status_var
-        ).grid(
+        ttk.Label(outer, textvariable=self.status_var).grid(
             row=4, column=0, columnspan=4,
             sticky="w", pady=(12, 4)
         )
-
-        ttk.Label(
-            outer, textvariable=self.detail_var
-        ).grid(
+        ttk.Label(outer, textvariable=self.detail_var).grid(
             row=5, column=0, columnspan=4,
             sticky="w", pady=(0, 8)
         )
@@ -92,8 +86,7 @@ class BossTrackerApp:
         )
 
         self.stop_button = ttk.Button(
-            outer, text="Stop", command=self.stop,
-            state="disabled"
+            outer, text="Stop", command=self.stop, state="disabled"
         )
         self.stop_button.grid(
             row=6, column=2, columnspan=2,
@@ -108,29 +101,30 @@ class BossTrackerApp:
                 "Stop releases all movement keys."
             ),
             foreground="#666666"
-        ).grid(
-            row=7, column=0, columnspan=4,
-            sticky="w", pady=(10, 0)
-        )
+        ).grid(row=7, column=0, columnspan=4, sticky="w", pady=(10, 0))
 
-    def apply_settings(self):
+    def read_settings(self):
         try:
             x = int(self.x_var.get())
             y = int(self.y_var.get())
             deadzone = int(self.deadzone_var.get())
-
             if deadzone < 0:
                 raise ValueError
-
         except ValueError:
             messagebox.showerror(
                 "Invalid settings",
                 "Offsets must be whole numbers. Deadzone must be zero or greater."
             )
+            return None
+        return x, y, deadzone
+
+    def apply_settings(self):
+        settings = self.read_settings()
+        if settings is None:
             return False
 
         if self.tracker:
-            self.tracker.update_settings(x, y, deadzone)
+            self.tracker.update_settings(*settings)
 
         self.status_var.set("Settings applied")
         return True
@@ -139,17 +133,13 @@ class BossTrackerApp:
         if self.tracker and self.tracker.running:
             return
 
+        settings = self.read_settings()
+        if settings is None:
+            return
+
         try:
-            tracker = BossTracker(
-                status_callback=self.update_status
-            )
-
-            tracker.update_settings(
-                int(self.x_var.get()),
-                int(self.y_var.get()),
-                int(self.deadzone_var.get())
-            )
-
+            tracker = BossTracker(status_callback=self.update_status)
+            tracker.update_settings(*settings)
         except Exception as exc:
             messagebox.showerror("Start error", str(exc))
             return
@@ -157,9 +147,17 @@ class BossTrackerApp:
         self.tracker = tracker
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
-
-        tracker.start()
         self.status_var.set("Starting...")
+
+        try:
+            tracker.start()
+        except Exception as exc:
+            self.start_button.configure(state="normal")
+            self.stop_button.configure(state="disabled")
+            messagebox.showerror("Start error", str(exc))
+            return
+
+        self.status_var.set("Running")
 
     def stop(self):
         if self.tracker:
@@ -167,26 +165,36 @@ class BossTrackerApp:
 
         self.status_var.set("Stopping...")
         self.detail_var.set("Releasing movement keys...")
-
+        self.start_button.configure(state="disabled")
         self.stop_button.configure(state="disabled")
 
     def update_status(self, message):
-        self.root.after(
-            0, self.detail_var.set, message
-        )
+        self.status_queue.put(message)
 
     def check_worker(self):
+        while True:
+            try:
+                message = self.status_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            self.detail_var.set(message)
+            if message.startswith("Stopped"):
+                self.status_var.set("Stopped")
+            elif message.startswith("Error"):
+                self.status_var.set("Error")
+            elif message.startswith(("Tracking", "Verifying", "Target lost", "Searching")):
+                self.status_var.set("Running")
+
         if self.tracker and not self.tracker.running:
-            if self.start_button["state"] == "disabled":
-                self.start_button.configure(state="normal")
-                self.stop_button.configure(state="disabled")
+            self.start_button.configure(state="normal")
+            self.stop_button.configure(state="disabled")
 
         self.root.after(100, self.check_worker)
 
     def close(self):
         if self.tracker:
             self.tracker.stop()
-
         self.root.destroy()
 
 
